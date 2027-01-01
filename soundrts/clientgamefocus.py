@@ -1,7 +1,12 @@
+# clientgamefocus.py - vendored from upstream unchanged except the `voice`
+# import: upstream imports `from .lib.voice import voice` (the real,
+# pygame.mixer-based voice singleton, not vendored here); this program's
+# voice lives in clientmedia.py instead (see that module's docstring).
+
 from . import msgparts as mp
+from .clientmedia import voice
 from .lib.log import warning
 from .lib.nofloat import PRECISION
-from .lib.voice import voice
 
 _subzone_name = {
     (0, 0): mp.AT_THE_CENTER,
@@ -40,7 +45,7 @@ class Zoom:
         return self.parent.place.title + _subzone_name[(self.sub_x, self.sub_y)]
 
     def move(self, dx, dy):
-        self.parent.follow_mode = False  # or set_obs_pos() will cause trouble
+        self.parent.follow_mode = False
         self.sub_x += dx
         self.sub_y += dy
         if self.sub_x >= 2:
