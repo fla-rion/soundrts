@@ -1,4 +1,6 @@
-from soundrts.lib.resource import res
+# clienthelp.py - vendored from upstream unchanged (pure text-table logic).
+
+from .lib.resource import res
 
 
 def _read_table_from_file(name):
