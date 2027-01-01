@@ -257,6 +257,8 @@ class _BeforeGameMenu(_ServerMenu):
                     )
 
     def srv_start_game(self, args):
+        if len(args) != 4:
+            warning("srv_start_game: expected 4 args, got %d: %r", len(args), args)
         players, local_login, seed, speed = args
         players = [p.split(",") for p in players.split(";")]
         seed = int(seed)
