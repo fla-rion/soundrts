@@ -1,5 +1,6 @@
 import logging
 import logging.handlers
+import os
 import platform
 import sys
 import urllib.error
@@ -118,14 +119,49 @@ def _reraise_exception(*args, **kargs):
     raise
 
 
-debug = _NeverCrash(logging.debug)
-info = _NeverCrash(logging.info)
-warning = _NeverCrash(logging.warning)
-error = _NeverCrash(logging.error)
-critical = _NeverCrash(logging.critical)
+# Klango bridge patch: upstream's debug/info/warning/error/critical/
+# exception go through the bare `logging` module functions, which log to
+# the ROOT logger. Upstream's clientmain.main() then sets the ROOT
+# logger's level to DEBUG and attaches file handlers to it directly -
+# process-global, and would also affect Klango's own logging, not just
+# SoundRTS's, so that part is still not vendored (see below).
+#
+# 2027-01-01: that meant NO handler was attached anywhere in this port,
+# so every warning()/exception() call in the vendored engine code (server-
+# side order errors included - see worldplayerbase.py's "problem with
+# order: %s") was silently discarded - caught, logged nowhere, never seen.
+# This is exactly the kind of bug that makes "the client says it sent the
+# order but nothing happens" impossible to diagnose. Fixed by giving this
+# module its OWN named logger ("soundrts") instead of using the bare
+# logging.* functions (which imply the root logger) - a handler attached
+# to this named logger captures everything logged through it without
+# touching the root logger's handlers or level, so Klango's own logging is
+# untouched either way; init_file_logging() below attaches a real file
+# handler to it, call once from soundrts.py's run(app).
+_logger = logging.getLogger("soundrts")
+_logger.setLevel(logging.DEBUG)
+_logger.propagate = False  # don't also hand records up to Klango's root logger
+
+debug = _NeverCrash(_logger.debug)
+info = _NeverCrash(_logger.info)
+warning = _NeverCrash(_logger.warning)
+error = _NeverCrash(_logger.error)
+critical = _NeverCrash(_logger.critical)
 if "pytest" in sys.modules:
     exception = _reraise_exception
 else:
-    exception = _NeverCrash(logging.exception)
+    exception = _NeverCrash(_logger.exception)
 
-logging.getLogger().setLevel(logging.DEBUG)
+
+def init_file_logging(path, level=logging.DEBUG):
+    """Attach a file handler to THIS program's own "soundrts" logger only
+    (see module docstring) - safe to call every run(), idempotent (does
+    nothing if a handler pointing at the same file is already attached)."""
+    for h in _logger.handlers:
+        if isinstance(h, logging.FileHandler) and getattr(h, "baseFilename", None) == os.path.abspath(path):
+            return
+    h = SecureFileHandler(path, mode="a")
+    h.setFormatter(logging.Formatter(FULL_FORMAT))
+    h.setLevel(level)
+    _logger.addHandler(h)
+    _logger.info("--- logging started ---")
