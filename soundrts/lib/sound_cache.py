@@ -132,6 +132,34 @@ class SoundCache:
             warning("this sound may be missing: %s", name)
         return None
 
+    def get_sound_path(self, name):
+        """Klango bridge addition: like get_sound(), but return a real
+        filesystem path string instead of constructing a pygame.mixer.Sound
+        - so the caller can hand it to Klango's own k.audio.sound(path)
+        instead of playing a raw pygame.mixer.Sound object directly (which
+        would bypass Klango's mixer groups/pause-on-dialog/volume).
+        Only works for plain-folder packages (FolderPackage, which is a
+        str subclass = the directory path itself); returns None for
+        zip-packaged mods/campaigns, which this first pass doesn't support."""
+        key = "%s" % name
+        for layer in reversed(self.layers):
+            s = layer.sounds.get(key)
+            if s is None:
+                continue
+            if isinstance(s, Sound):
+                # already decoded into a pygame.mixer.Sound elsewhere - we
+                # don't have its original path anymore, so don't guess one.
+                return None
+            package, rel_name = s
+            if isinstance(package, str):  # FolderPackage
+                import os
+
+                path = os.path.join(package, rel_name)
+                if os.path.isfile(path):
+                    return path
+            return None
+        return None
+
     def has_sound(self, name):
         """return True if the cache have a sound with that name"""
         try:
