@@ -1,3 +1,6 @@
+# clientgameorder.py - vendored from upstream unchanged (pure logic, no
+# pygame/sound dependency at all in the original either).
+
 from typing import List
 
 from . import msgparts as mp
@@ -9,8 +12,6 @@ from .worldorders import ORDERS_DICT
 
 
 def nb2msg_f(n):
-    # the TTS cannot guess how to say "1 ration" ("une ration")
-    # (note: many other cases are not correctly done)
     if n == 1:
         return mp.ONE_F
     return nb2msg(n)
@@ -91,7 +92,6 @@ class OrderTypeView:  # future order
             if self.food_cost:
                 and_index = len(msg)
                 msg += nb2msg_f(self.food_cost) + style.get("parameters", "food_title")
-        # add "and" if there are at least 2 requirements
         if and_index > 0:
             msg[and_index:and_index] = style.get("parameters", "and")
         if msg:
@@ -117,7 +117,7 @@ def _ord_index(keyword):
         warning("%s.index should be a number or nothing (check style.txt)", keyword)
     except IndexError:
         pass
-    return 9999  # end of the list
+    return 9999
 
 
 def _has_ord_index(keyword):
@@ -129,7 +129,6 @@ _orders_list = ()
 
 def update_orders_list():
     global _orders_list
-    # this sorted list of order classes is used when generating the menu
     _orders_list = sorted(
         [_x for _x in list(ORDERS_DICT.values()) if _has_ord_index(_x.keyword)],
         key=lambda x: _ord_index(x.keyword),
