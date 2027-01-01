@@ -1,12 +1,26 @@
+# clientgameentity.py - ported from upstream almost unchanged (EntityView/
+# SquareView are mostly pure logic: title/description/menu text building).
+# Klango bridge patches, all marked below:
+#   - no `import pygame` / no pygame.Color (color()/corrected_color() were
+#     display-only, used by clientgamegridview.py which isn't ported)
+#   - `sounds.get_sound(key)` calls removed: lib/sound.py's psounds here
+#     takes the raw sound-number KEY directly and resolves/plays it itself
+#     (see lib/sound.py's module docstring) - calling the real
+#     sounds.get_sound() would construct a pygame.mixer.Sound, which
+#     raises without pygame.mixer ever being initialized (deliberately
+#     never done, see clientmedia.py)
+#   - update_noise(): real best-effort implementation (not a no-op, despite
+#     earlier notes here) - see its own docstring below for exactly what it
+#     does and why; no looping ambient/terrain noise either way (see
+#     lib/sound.py's module docstring)
+
 import math
 import random
+import re
 import time
-
-import pygame
 
 from . import config, parameters
 from . import msgparts as mp
-from .animation import noise
 from .clientgamenews import must_be_said
 from .clientgameorder import get_orders_list, substitute_args
 from .clientmedia import sounds, voice
@@ -17,7 +31,6 @@ from .lib.nofloat import PRECISION
 from .lib.sound import distance, psounds, angle
 from .worldunit import BuildingSite
 
-# minimal interval (in seconds) between 2 sounds
 FOOTSTEP_LIMIT = 0.1
 
 
@@ -98,9 +111,7 @@ class EntityView:
     def __init__(self, interface, model):
         self.interface = interface
         self.model = model
-        self.footstep_random = (
-            random.random() * 0.2
-        )  # to avoid strange synchronicity of footsteps when several units are walking
+        self.footstep_random = random.random() * 0.2
 
     @property
     def fow(self):
@@ -126,10 +137,8 @@ class EntityView:
         return style.has(self.model.type_name, "when_moving_through")
 
     def is_in(self, place):
-        # a unit inside a transporter is also inside the place of the transporter
         if getattr(self, "is_inside", False):
             return self.place.outside is place
-        # For the interface, a blocker is also on the other side of the exit.
         return (
             self.place is place
             or getattr(self, "blocked_exit", None)
@@ -147,10 +156,6 @@ class EntityView:
         return v
 
     def __getstate__(self):
-        if "_noise" in self.__dict__:
-            state = self.__dict__.copy()
-            del state["_noise"]
-            return state
         return self.__dict__
 
     @property
@@ -162,7 +167,8 @@ class EntityView:
 
     def _menu(self, strict=False):
         menu = []
-        try:  # TODO: remove this "try... except" when rules.txt checking is implemented
+        order_class = None
+        try:
             for order_class in get_orders_list():
                 menu.extend(order_class.menu(self, strict=strict))
         except Exception:
@@ -282,8 +288,8 @@ class EntityView:
                 d += mp.COMMA + mp.DETECTOR
             if getattr(self, "is_a_cloaker", 0):
                 d += mp.COMMA + mp.CLOAKER
-        except:
-            pass  # a warning is given by style.get()
+        except Exception:
+            pass
         return d
 
     def _direction_msg(self):
@@ -294,9 +300,9 @@ class EntityView:
         direction = math.degrees(angle(x, y, self.x, self.y, 0))
         mp_direction = direction_to_msgpart(direction)
         if mp_direction == mp.EAST:
-            return mp.TO_THE_EAST  # special case in French
+            return mp.TO_THE_EAST
         if mp_direction == mp.WEST:
-            return mp.TO_THE_WEST  # special case in French
+            return mp.TO_THE_WEST
         return mp.TO_THE + mp_direction
 
     @property
@@ -307,8 +313,6 @@ class EntityView:
         return d + self._direction_msg() + self.description
 
     def is_a_useful_target(self):
-        # (useful for a worker)
-        # resource deposits, building lands, damaged repairable units or buildings, blockable exits
         return (
             self.qty > 0
             or self.is_a_building_land
@@ -316,31 +320,6 @@ class EntityView:
             and self.hp < self.hp_max
             or self.is_an_exit
         )
-
-    def shape(self):
-        shape = style.get(self.type_name, "shape", warn_if_not_found=False)
-        if shape:
-            return shape[0]
-
-    def color(self):
-        color = style.get(self.type_name, "color", warn_if_not_found=False)
-        try:
-            return pygame.Color(color[0])
-        except:
-            try:
-                return (
-                    255,
-                    (int(self.short_title[0]) * int(self.short_title[0])) % 256,
-                    int(self.short_title[0]) % 256,
-                )
-            except:
-                return (255, 255, 255)
-
-    def corrected_color(self):
-        if self.model in self.interface.memory:
-            return tuple([x // 2 for x in self.color()])
-        else:
-            return self.color()
 
     def _terrain_footstep(self):
         t = self.place.type_name
@@ -350,13 +329,10 @@ class EntityView:
                 return style.get(self.type_name, "move_on_%s" % g[0])
 
     def footstepnoise(self):
-        # assert: "only immobile objects must be taken into account"
         result = style.get(self.type_name, "move")
         if self.airground_type == "ground" and self._terrain_footstep():
             return self._terrain_footstep()
-        elif (
-            self.airground_type == "ground" and len(self.place.objects) < 30
-        ):  # save CPU
+        elif self.airground_type == "ground" and len(self.place.objects) < 30:
             d_min = 9999999
             for m in self.place.objects:
                 if getattr(m, "speed", 0):
@@ -369,7 +345,7 @@ class EntityView:
                         k = 1.0
                     try:
                         o = self.interface.dobjets[m.id]
-                    except KeyError:  # probably caused by the world client updates
+                    except KeyError:
                         continue
                     try:
                         d = distance(o.x, o.y, self.x, self.y) / k
@@ -389,7 +365,7 @@ class EntityView:
                     + random.random()
                     * self.footstep_interval
                     / self.interface.real_speed
-                )  # start at different moments
+                )
             elif time.time() > self.next_step:
                 if self.interface.immersion and (self.x, self.y) == (
                     self.interface.x,
@@ -423,41 +399,61 @@ class EntityView:
                 return st[2]
         return st
 
+    # Klango bridge patch: best-effort ambient "noise" playback. Upstream's
+    # noise()/LoopNoise/RepeatNoise (animation.py, not ported - see
+    # lib/sound.py's module docstring) track one continuously-updated sound
+    # per entity, switching it only when the style key changes. Here the
+    # style is re-resolved every call (animate() runs update_noise() once
+    # per tick for local entities) and one of its sound numbers is handed
+    # to psounds.play_loop(), which already throttles repeats (see
+    # lib/sound.py's LOOP_MIN_INTERVAL) - so in practice this plays a
+    # sound from the active style roughly once a second or so while that
+    # style stays the same, instead of a true continuous loop. This is
+    # what makes e.g. a worker audibly mining/chopping while gathering
+    # (style.txt: "noise_when_exploiting_goldmine"/"..._exploiting_wood")
+    # instead of staying silent - see worldunit.py's `activity` property
+    # for how "exploiting_<resource>" is derived from the unit's order.
     def _get_noise_style(self):
-        if self.activity:
-            st = self.get_style("noise_when_%s" % self.activity)
+        activity = getattr(self, "activity", None)
+        if activity:
+            st = self.get_style("noise_when_%s" % activity)
             if st:
                 return st
         if hasattr(self, "hp"):
-            if self.hp < self.hp_max / 3:
-                st = self.get_style("noise_if_very_damaged")
-                if st:
-                    return st
-            if self.hp < self.hp_max * 2 / 3:
-                st = self.get_style("noise_if_damaged")
-                if st:
-                    return st
+            try:
+                if self.hp < self.hp_max / 3:
+                    st = self.get_style("noise_if_very_damaged")
+                    if st:
+                        return st
+                if self.hp < self.hp_max * 2 / 3:
+                    st = self.get_style("noise_if_damaged")
+                    if st:
+                        return st
+            except (TypeError, ZeroDivisionError):
+                pass
         return self.get_style("noise")
-
-    _noise = None
-
-    def _set_noise(self, st):
-        if self._noise:
-            if st is self._noise.style:
-                self._noise.update()
-            else:
-                self._noise.stop()
-                self._noise = noise(self, st)
-        else:
-            self._noise = noise(self, st)
 
     def update_noise(self):
         st = self._get_noise_style()
-        self._set_noise(st)
+        if not st:
+            return
+        if st[0] in ("loop", "repeat", "ambient"):
+            rest = st[1:]
+        else:
+            rest = st
+        numbers = [x for x in rest if re.match(r"^[0-9]+$", str(x))]
+        if not numbers:
+            return
+        psounds.play_loop(random.choice(numbers))
 
     @property
     def is_local(self):
-        return self.place is self.interface.place or parameters.d.get("render_nearby_objects", False) and self.interface.place and self.place in self.interface.place.neighbors
+        return (
+            self.place is self.interface.place
+            or parameters.d.get("render_nearby_objects", False)
+            and self.interface.place
+            and self.place in self.interface.place.neighbors
+        )
 
     def launch_event_style(self, attr, alert=False, priority=0):
         st = self.get_style(attr)
@@ -483,8 +479,7 @@ class EntityView:
             self.render_hp()
 
     def stop(self):
-        if self._noise:
-            self._noise.stop()
+        pass  # no looping noise object to stop (see update_noise())
 
     previous_hp = None
 
@@ -493,7 +488,7 @@ class EntityView:
 
     def render_hp_evolution(self):
         if self.previous_hp is not None:
-            if self.hp < self.previous_hp or self._hp_noise(  # always noise if less HP
+            if self.hp < self.previous_hp or self._hp_noise(
                 self.hp
             ) != self._hp_noise(self.previous_hp):
                 self.launch_event_style("proportion_%s" % self._hp_noise(self.hp))
@@ -503,7 +498,7 @@ class EntityView:
     def render_hp(self):
         if hasattr(self, "hp"):
             if self.hp < 0:
-                return  # TODO: remove this line (isolate the UI or use a deep copy of perception)
+                return
             if self.hp != self.previous_hp:
                 self.render_hp_evolution()
                 self.previous_hp = self.hp
@@ -518,7 +513,7 @@ class EntityView:
             self.launch_event_style(event)
 
     def on_collision(self):
-        self.launch_event_style("blocked")  # "blocked" is more precise than "collision"
+        self.launch_event_style("blocked")
 
     def on_attack(self):
         self.launch_event_style("attack", alert=True)
@@ -561,9 +556,10 @@ class EntityView:
             return
         if self.is_memory:
             volume *= parameters.d.get("fog_of_war_factor", 0.5)
-        return psounds.play(
-            sounds.get_sound(sound), volume, self.x, self.y, priority, limit, ambient
-        )
+        # Klango bridge patch: pass the raw sound KEY, not
+        # sounds.get_sound(sound) (would construct a pygame.mixer.Sound -
+        # see module docstring).
+        return psounds.play(sound, volume, self.x, self.y, priority, limit, ambient)
 
     def launch_alert(self, sound):
         if self.is_inside:
@@ -577,16 +573,11 @@ class EntityView:
         if self.player is self.interface.player:
             self.interface.lost_units.append([self.short_title, self.place])
         if getattr(attacker, "player", None) is self.interface.player:
-            self.interface.neutralized_units.append(
-                [self.short_title, self.place]
-            )  # TODO: "de " self.player.name
+            self.interface.neutralized_units.append([self.short_title, self.place])
         friends = [
             u for u in self.player.units if u.place is self.place and u.id != self.id
         ]
         friend_soldiers = [u for u in friends if u.menace]
-        # two cases requires an alert:
-        # - the last soldier died (no more protection)
-        # - the last "non soldier" unit died (no more unit at all)
         if not friend_soldiers and self.menace or not friends:
             if self.player == self.interface.player:
                 self.on_lose_fight()
@@ -612,19 +603,17 @@ class EntityView:
                 self.launch_event(random.choice(s))
         else:
             warning(
-                "no sound found for: %s %s",
-                attacker_type,
-                "attack_hit_level_%s" % level,
+                "no sound found for: %s %s", attacker_type, "attack_hit_level_%s" % level
             )
-        if self.interface.display_is_active and attacker_id in self.interface.dobjets:
-            self.interface.grid_view.display_attack(attacker_id, self)
+        # Klango bridge patch: the grid_view attack-flash display call was
+        # dropped (no grid_view/display in this port).
 
     def on_exhausted(self):
         self.launch_event_style("exhausted")
         if "resource_exhausted" in config.verbosity:
             voice.info(self.title + mp.EXHAUSTED)
 
-    def on_completeness(self, s):  # building train or upgrade
+    def on_completeness(self, s):
         self.launch_event_style("production")
         self.launch_event_style("proportion_%s" % s)
 
@@ -634,7 +623,7 @@ class EntityView:
         self.launch_event_style("complete", alert=True)
         if "unit_complete" in config.verbosity and must_be_said(self.number):
             voice.info(substitute_args(self.get_style("complete_msg"), [self.title]))
-        self.interface.send_menu_alerts_if_needed()  # not necessary for "on_repair_complete" (if it existed)
+        self.interface.send_menu_alerts_if_needed()
 
     def on_research_complete(self):
         voice.info(self.get_style("research_complete_msg"))
