@@ -722,8 +722,22 @@ class World:
                     for sq in deposit_squares:
                         self.map_objects.append([sq, w, words[1]])
             elif w in ["starting_units"]:
+                # Klango-port bugfix (2027-01-01): this list is consumed
+                # token-by-token by _add_start_to(), which treats a plain
+                # number as a repeat-count multiplicator for the unit type
+                # that follows it ("2 farm" = 2 farms) - so digit tokens
+                # must be passed through unvalidated/unfiltered, same as
+                # _add_start_to's own is_a_square()/"-"-prefix/digit checks
+                # do for its "items" list. The previous version here ran
+                # EVERY word (counts included) through rules.unit_class(),
+                # which of course rejects "2"/"4" as "unknown unit type"
+                # and then drops them - silently losing every declared
+                # count and leaving exactly 1 of each starting unit instead
+                # of the number the map actually specifies.
                 for unit_type in words[1:]:
-                    if rules.unit_class(unit_type) is None:
+                    if re.match("[0-9]+$", unit_type) or unit_type[0] == "-":
+                        self.starting_units.append(unit_type)
+                    elif rules.unit_class(unit_type) is None:
                         map_warning(line, "unknown unit type: %s" % unit_type)
                     else:
                         self.starting_units.append(unit_type)
