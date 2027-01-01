@@ -1,3 +1,6 @@
+# clientgamenews.py - vendored from upstream unchanged.
+
+
 def must_be_said(nb):
     if nb <= 10:
         return True
